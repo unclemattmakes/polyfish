@@ -15,7 +15,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@fontsource/bitter": "^5.2.10",
+    "@fontsource/bitter": "5.2.10",
     "jolt-physics": "^1.0.0",
     "three": "^0.170.0"
   },
