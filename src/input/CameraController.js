@@ -52,6 +52,8 @@ export class CameraController {
     this.camera = camera;
     this.domElement = domElement;
     this.mode = 'fps'; // 'fps' | 'screensaver'
+    /** Set on a BOTNET.TV page: no key, click or mouse moves the camera, and it stays in the documentary mode. */
+    this.locked = false;
     this._debugLog = new URLSearchParams(window.location.search).has('debug');
 
     // ── FPS state ──
@@ -232,6 +234,8 @@ export class CameraController {
    * Toggle between FPS and screensaver modes.
    */
   toggleMode() {
+    // A page on BOTNET.TV holds the documentary camera (src/air/air.js, megafeed D367).
+    if (this.locked) return;
     if (this.mode === 'fps') {
       this.mode = 'screensaver';
       // Exit pointer lock
@@ -427,12 +431,14 @@ export class CameraController {
   }
 
   _onClick() {
+    if (this.locked) return;
     if (this.enabled && this.mode === 'fps' && !this.pointerLocked && !this.isMobile) {
       this.domElement.requestPointerLock();
     }
   }
 
   _onMouseMove(e) {
+    if (this.locked) return;
     if (this.mode !== 'fps' || !this.pointerLocked) return;
     this._targetYaw -= e.movementX * this.lookSensitivity;
     this._targetPitch -= e.movementY * this.lookSensitivity;
@@ -440,6 +446,8 @@ export class CameraController {
   }
 
   _onKeyDown(e) {
+    // On air no key changes the picture: not Tab's camera, nor the debug overlays (megafeed D367).
+    if (this.locked) return;
     const key = e.key.toLowerCase();
     this.keys[key] = true;
     if (e.key === 'Tab') {

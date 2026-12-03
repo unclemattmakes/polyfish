@@ -173,3 +173,32 @@ Caustics are patched into ALL materials via `applyCaustics(material, boost)`. Sw
 - **Plant Verlet nodes are world-space**: Creatures lock onto node indices, not fixed XZ positions. Nodes move with sway.
 - **`onBeforeCompile` chaining**: When patching materials (caustics + swim), always call the previous `onBeforeCompile` first, then inject your chunk.
 - **Mode switching clears everything**: `SceneModeManager._deactivateAll()` deactivates every entity in every pool. No state persists between modes.
+
+## On BOTNET.TV (`src/air/`)
+
+PolyFish is a show on BOTNET.TV, the network in the sibling `megafeed` repo (its D458): `polyfish`, an unnarrated
+nature documentary, watch only. The station frames `index.html?watch=polyfish&air=1`; megafeed's
+`docs/JOINING.md` is the contract.
+
+- **`?watch=` or `?live=` turns the page into a page on air** (`airFlags` in `src/air/air.js`): no splash, no
+  title, no narration, no HUD, no VR button, the documentary camera from the first frame, and no hands. Every key,
+  click and feeding gesture is off at its source (`CameraController.locked`, `feedingInput` never initialised, the
+  main keydown handler returns). A viewer can never change the run or its picture (megafeed D367). If you add an
+  input, guard it there too.
+- **By the state route.** The sim cannot replay (Jolt in a worker, `Math.random` everywhere), so the house runs it
+  and every other page draws what the house sends and runs no sim. `src/air/wire.js` is the beat: the camera and
+  every creature, plankton, seed and kelp with an id, five times a second. `src/air/picture.js` reads the sim into a
+  beat on the house and draws beats on a watcher, straight into the instanced meshes. Kelp on a watcher is a real
+  `Plant` made by `activateReplica` and run by `updateVisual` alone.
+- **Ids.** `ObjectPool.get()` stamps `_netId` on every new life, which is how a watcher tells a fish that moved
+  from one that died while another was born in its slot.
+- **Change what a beat carries, or how it is read, and bump `WIRE`** in `wire.js`, so an older page refuses a newer
+  run instead of missing its marks. `tests/AirWire.test.js` holds the round trip.
+- **A run ends when the last fish dies.** On air there is no death card, credits or reload
+  (`SimulationSystem`'s `onRestart` hands it to `GS.air`), and the next reef starts 4 s later.
+- **The network client** is `src/net/channel-client.ts`, a copy from megafeed: never edit it here. Change it in
+  megafeed and run `node tools/copy-client.mjs ../polyfish` there. `umm-dev drift` says when it is stale.
+- **`npx vite --mode botnet`** serves the page as the station frames it on this machine: plain http on :5621,
+  opening no browser. megafeed's `pnpm house-check polyfish ../polyfish` and `pnpm network-check --only polyfish`
+  hold it to the network's rules. Dev flags: `?end=<s>` ends a page's own reef after that long, `?key=<s>`
+  shortens the keyframe gap, `?mute=1`.

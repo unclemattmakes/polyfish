@@ -44,6 +44,8 @@ When the ecosystem collapses (all fish die), the simulation restarts with a new 
 
 **Editor Mode** - Tune creature physics, animation, and behavior parameters in real-time. Export configs as JSON.
 
+**On BOTNET.TV** - `?watch=polyfish&air=1` is the page BOTNET.TV's stations frame: an unnarrated nature documentary with the documentary camera, no title and no controls. One page runs the reef and every other page draws what it sends. `src/air/` and the "On BOTNET.TV" section of CLAUDE.md say how.
+
 ## Controls
 
 | Key | Action |

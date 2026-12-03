@@ -2,15 +2,19 @@ import { defineConfig } from 'vite';
 import { resolve } from 'path';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 
-export default defineConfig({
+// `--mode botnet`: the page as BOTNET.TV's station frames it on this machine (src/air/air.js). Plain http on a port of
+// its own, opening no browser, so megafeed's checks and its station (http://localhost:5480) can serve and frame it.
+export default defineConfig(({ mode }) => ({
   root: '.',
   publicDir: 'assets',
-  plugins: [basicSsl()],
-  server: {
-    host: true,   // listen on 0.0.0.0 so LAN devices can connect
-    port: 3000,
-    open: true,
-  },
+  plugins: mode === 'botnet' ? [] : [basicSsl()],
+  server: mode === 'botnet'
+    ? { port: 5621, strictPort: true, open: false }
+    : {
+        host: true,   // listen on 0.0.0.0 so LAN devices can connect
+        port: 3000,
+        open: true,
+      },
   optimizeDeps: {
     exclude: ['jolt-physics'],
   },
@@ -44,4 +48,4 @@ export default defineConfig({
     environment: 'node',
     exclude: ['e2e/**', 'node_modules/**'],
   },
-});
+}));

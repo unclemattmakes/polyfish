@@ -66,6 +66,10 @@ export class ObjectPool {
         this.active.length = last;
       }
       this.active.push(item);
+      // A new life gets a new id, which BOTNET.TV's beats name it by (src/air/wire.js), so a watcher's page can tell
+      // a creature that moved from one that died while another was born in its slot.
+      ObjectPool.nextNetId = (ObjectPool.nextNetId % 65535) + 1;
+      item._netId = ObjectPool.nextNetId;
       this.onActivate(item);
     }
 
@@ -183,3 +187,6 @@ export class ObjectPool {
     this.pool.length = 0;
   }
 }
+
+/** The last id `get` gave out, across every pool. */
+ObjectPool.nextNetId = 0;

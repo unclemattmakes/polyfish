@@ -434,6 +434,14 @@ export function simulationStep(dt, elapsed) {
   GS.populationMonitor.update(dt, fishAliveCount, {
     onRestart: async () => {
       console.log('[PolyFish] Fish population reached 0 - ending simulation.');
+      // On BOTNET.TV (src/air/air.js) the run ends and the next reef begins: no death card, no credits, no reload.
+      // The station rolls its own credits.
+      if (GS.air) {
+        GS.endSequenceActive = true;
+        GS.stageRunning = false;
+        GS.air.collapsed();
+        return;
+      }
       GS.endSequenceActive = true;
       GS.stageRunning = false;
       GS.audioManager.playSFXVariant('gameOver');

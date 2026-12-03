@@ -26,6 +26,8 @@ const GameState = {
   modeManager: null,
   physicsProxy: null,
   cinematicDOF: null,
+  /** The page on BOTNET.TV (src/air/air.js), or null off the network. */
+  air: null,
   godRayRenderer: null,
   vfxManager: null,
   hudSystem: null,

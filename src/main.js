@@ -63,6 +63,8 @@ import { EditorMode } from "./modes/EditorMode.js";
 import { DesktopHints } from "./input/DesktopHints.js";
 import { TitleScreen } from "./systems/TitleScreen.js";
 import { CAPTURE, captureMode } from "./capture/CaptureMode.js";
+import { airFlags, PolyAir } from "./air/air.js";
+import { onStationSound } from "./net/channel-client.ts";
 import { startDevSplash } from "./rendering/DevSplash.js";
 // Bitter 700, the splash wordmark's face (unclemattmakes.com's), latin only.
 import "@fontsource/bitter/latin-700.css";
@@ -94,6 +96,11 @@ const useMobileDefaults = isMobile && !isVRCapable;
 // Three tiers: desktop (all ON), VR headset (selective), phone (all OFF).
 // Override any flag: ?useCaustics (enable) or ?useCaustics=0 (disable).
 const _params = new URLSearchParams(window.location.search);
+// On a BOTNET.TV channel (src/air/air.js): `?watch=polyfish&air=1`, or `?live=polyfish`. Null otherwise.
+const AIR = airFlags(_params);
+// Flags a page on air holds whatever the platform: every page draws the house's picture through the instanced
+// meshes, at the house's counts, phones included.
+const AIR_FORCES_ON = new Set(["useInstancing", "useFullPools"]);
 // Effects a splat capture cannot have on, whatever the platform defaults say. Two of them blur the
 // image (depth of field, god rays), one puts particles between the camera and the subject (marine
 // snow), one animates the lighting (caustics), and one changes the framebuffer size mid-run
@@ -115,6 +122,7 @@ function flag(
 ) {
 	if (_params.has(name)) return _params.get(name) !== "0";
 	if (CAPTURE && CAPTURE_FORCES_OFF.has(name)) return false;
+	if (AIR && AIR_FORCES_ON.has(name)) return true;
 	if (isVRDevice && vrDefault !== undefined) return vrDefault;
 	return useMobileDefaults ? mobileDefault : desktopDefault;
 }
@@ -388,7 +396,9 @@ const MINIMAL = _params.has("minimal"); // bare scene: terrain + water + lights 
 // straight away and has no one to show it to.
 const _splashEl = document.getElementById("dev-splash");
 if (CAPTURE) _splashEl?.remove();
-const splash = startDevSplash(CAPTURE ? null : _splashEl);
+// No splash on air: the station has its own lineup card, and a viewer's page must be the picture at once.
+if (AIR && _splashEl) _splashEl.remove();
+const splash = startDevSplash(CAPTURE || AIR ? null : _splashEl);
 function loadingProgress(message, percent) {
 	splash.progress(percent / 100);
 }
@@ -438,7 +448,7 @@ async function init() {
 	cameraController = new CameraController(camera, renderer.domElement);
 	GS.cameraController = cameraController;
 
-	if (!MINIMAL && !isIOS) {
+	if (!MINIMAL && !isIOS && !AIR) {
 		// 2b. WebXR VR support (skip on iOS — no headset support, avoids useless button)
 		xrManager = new XRManager(renderer, scene, camera, { devMode });
 		GS.xrManager = xrManager;
@@ -692,7 +702,8 @@ async function init() {
 		// 12. Feeding input — hold LMB to summon food, release to lob it forward
 		feedingInput = new FeedingInput(camera, scene);
 		GS.feedingInput = feedingInput;
-		feedingInput.init(renderer.domElement);
+		// On air nobody feeds the reef (megafeed D367): no gesture reaches the run.
+		if (!AIR) feedingInput.init(renderer.domElement);
 		feedingInput.onHold = (position) => {
 			if (GS.endSequenceActive) return;
 			if (modeManager.currentMode?.name !== "narrative") return;
@@ -746,6 +757,8 @@ async function init() {
 		});
 
 		window.addEventListener("keydown", (e) => {
+			// On air no key reaches the run or its picture (megafeed D367), dev keys included.
+			if (AIR) return;
 			// Ignore keyboard during title screen
 			if (titleScreen.active) return;
 
@@ -854,7 +867,10 @@ async function init() {
 	renderer.setAnimationLoop(loopFn);
 
 	// 16b. Title screen — show logo, wait for click before starting narrative
-	if (!MINIMAL) {
+	//      On air there is none: the page joins the channel, and runs or draws the reef at once.
+	if (AIR && !MINIMAL) {
+		startAir();
+	} else if (!MINIMAL) {
 		diagLog("16b. Title screen...");
 		await titleScreen.setup(scene, camera, buildTitleContext());
 	} else {
@@ -1232,6 +1248,7 @@ function gameLoop() {
 		const elapsed = clock.elapsedTime;
 
 		_diagFrameCount++;
+		GS._airFrame?.();
 
 		// First few frames: log render stats to diagnose black screen on mobile
 		if (_diagMode && _diagFrameCount <= 5) {
@@ -1300,8 +1317,11 @@ function gameLoop() {
 		// At 1x this is a single step; at 5x it's five steps of rawDt each.
 		if (_diagMode && _diagFrameCount <= 5)
 			diagLog(`f${_diagFrameCount} sim...`);
-		for (let i = 0; i < timeScale; i++) {
-			runSimulationStep(rawDt, elapsed);
+		const air = GS.air;
+		if (!air || air.runsSim) {
+			for (let i = 0; i < timeScale; i++) {
+				runSimulationStep(rawDt, elapsed);
+			}
 		}
 		if (_diagMode && _diagFrameCount <= 5)
 			diagLog(`f${_diagFrameCount} sim OK`);
@@ -1443,9 +1463,9 @@ function gameLoop() {
 				audioManager.updateListenerPosition(xrCamera);
 			}
 		} else {
-			// Flat-screen mode: desktop/mobile feeding + camera
+			// Flat-screen mode: desktop/mobile feeding + camera. A page drawing the house's run takes the house's camera.
 			feedingInput.updateHeld(heldFood, dt);
-			cameraController.update(dt, elapsed);
+			if (!air?.drawsReplica) cameraController.update(dt, elapsed);
 
 			// Update spatial audio listener from desktop camera
 			if (audioManager) {
@@ -1454,6 +1474,13 @@ function gameLoop() {
 		}
 
 		// (visual updates already ran at top of frame)
+
+		// On air: the beat out after the camera has moved, or the house's picture drawn; then whether to start a reef.
+		if (air) {
+			air.afterSim(rawDt * timeScale);
+			air.drawReplica(rawDt, elapsed);
+			air.pump();
+		}
 
 		// Update HUD and VR HUD with population data
 		const camera = sceneManager.getCamera();
@@ -1589,8 +1616,50 @@ function gameLoop() {
 	}
 }
 
+// ── On air (src/air/air.js) ──
+/** Joins the channel with no title, no narration and no hands: the documentary camera from the first frame. */
+function startAir() {
+	titleScreen.active = false;
+	document.getElementById("title-screen")?.remove();
+	const hud = document.getElementById("hud");
+	if (hud) hud.style.display = "none";
+	const narrative = modeManager.modes.get("narrative");
+	narrative.active = true;
+	modeManager.currentMode = narrative;
+	if (AIR.mute && audioManager?.masterGain) audioManager.masterGain.gain.value = 0;
+	// The station says when its viewer has clicked; until then a page on its screen is silent.
+	onStationSound(() => {
+		audioManager?._unlock();
+		audioManager?.restartMusic();
+	});
+	cameraController.toggleMode();
+	cameraController.locked = true;
+	GS.air = new PolyAir(AIR, {
+		GS,
+		camera: sceneManager.getCamera(),
+		startLocal: () => {
+			restartEcosystem();
+			GS.endSequenceActive = false;
+		},
+		clearForReplica: () => {
+			restartEcosystem({ seed: false });
+			GS.stageRunning = false;
+			GS.endSequenceActive = false;
+		},
+	});
+	// A hidden tab draws no frames, and a page that sends must keep sending, or the relay lets its run go after 15 s.
+	// So when frames stop, a timer runs the loop.
+	let lastFrame = performance.now();
+	GS._airFrame = () => {
+		lastFrame = performance.now();
+	};
+	setInterval(() => {
+		if (performance.now() - lastFrame > 500) gameLoop();
+	}, 200);
+}
+
 // ── Restart (full teardown / reconstruct) ─────────────────────
-function restartEcosystem() {
+function restartEcosystem({ seed = true } = {}) {
 	const scene = sceneManager.getScene();
 
 	// ── 0. Reset species discovery ──
@@ -1673,7 +1742,7 @@ function restartEcosystem() {
 	audioManager.startAmbience();
 
 	// ── 5. Seed first plant (creatures come via staged timers) ──
-	spawnInitialSeed();
+	if (seed) spawnInitialSeed();
 }
 
 // ── Start ──────────────────────────────────────────────────────

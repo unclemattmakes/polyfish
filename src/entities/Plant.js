@@ -153,23 +153,41 @@ export class Plant {
     return this.getMidpoint();
   }
 
-  activate(position) {
+  /**
+   * A kelp drawn from the house's beats on a BOTNET.TV page that runs no sim (src/air/picture.js): at the place, turn and
+   * full size the house sent. Its size from then on is the house's too, set by the replica each frame, and it neither
+   * ages, feeds nor grows by itself. Only `updateVisual` runs on it.
+   */
+  activateReplica(position, yaw, fullScale) {
+    this.activate(position, { yaw, fullScale, exact: true });
+    this.growing = false;
+  }
+
+  /** The sway alone, with no growth, ageing or food: what a replica kelp runs each frame. */
+  updateVisual(dt, elapsed) {
+    if (!this.active) return;
+    if (this._verletReady) this._updateVerlet(dt, elapsed);
+    this.mesh.updateMatrixWorld(true);
+  }
+
+  activate(position, given = null) {
     this.active = true;
     // Position and orient before making visible
     this.mesh.position.copy(position);
-    this.mesh.position.y += 0.25;
+    if (!given?.exact) this.mesh.position.y += 0.25;
     this._linkedSeed = null; // cleared; set by spawnPlant() if seed-spawned
 
     // Y-spin for visual variety
+    const yaw = given ? given.yaw : randomRange(0, Math.PI * 2);
     if (this.hasModel) {
-      this.mesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), randomRange(0, Math.PI * 2));
+      this.mesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     } else {
-      this.mesh.rotation.set(0, randomRange(0, Math.PI * 2), 0);
+      this.mesh.rotation.set(0, yaw, 0);
     }
 
     // Grow to the factory-set base scale with random variation.
     const variation = randomRange(0.5, 1.5);
-    const finalScale = this._baseScale * variation;
+    const finalScale = given ? given.fullScale : this._baseScale * variation;
     this.targetScale.set(finalScale, finalScale, finalScale);
 
     // Randomize phase offset for Verlet current variety
