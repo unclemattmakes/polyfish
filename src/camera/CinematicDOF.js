@@ -32,7 +32,7 @@
  *
  *    OR modify SceneManager.render() to use the composer instead of direct render.
  *
- * 3. SWITCH PROFILES (in DocumentaryDirector or EcosystemScout):
+ * 3. SWITCH PROFILES (in the director or EcosystemScout):
  *    // Establishing shot: everything sharp
  *    dof.setProfile('DEEP');
  *

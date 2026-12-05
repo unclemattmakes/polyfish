@@ -9,7 +9,8 @@
  * All little-endian. Positions are 1/200 m in an int16 (the reef is 128 m across), quaternions are int16s over 32767,
  * scales are uint16s over 4096. The camera's place is a float32, so it never steps.
  *
- *   u8 version, u8 flags (1: the camera cut), f32 x3 camera place, i16 x4 camera turn,
+ *   u8 version, u8 flags (1: the camera cut, 2: the episode is over), u8 fade to black (/255), f32 x3 camera place,
+ *   i16 x4 camera turn,
  *   u16 counts of fish, dolphins, manatees, plankton, seeds, kelp, then the records in that order:
  *   creature (20 bytes): u16 id, i16 x3 place, i16 x4 turn, u16 scale, u8 flags (1: dead), u8 thrust (/255)
  *   plankton, seed (10): u16 id, i16 x3 place, u16 scale
@@ -19,7 +20,12 @@
  * every count, and returns null for anything that does not add up.
  */
 
-export const WIRE = 1
+/**
+ * 2: the episode's end and the documentary camera's fade ride in every beat (megafeed D468). The episode is over once
+ * its last fish has died; the reef carries on under the station's credits, and a watcher's page says the part is over
+ * when the house's beat does.
+ */
+export const WIRE = 2
 /** Beats a second. */
 export const BEAT_HZ = 5
 /** A mark every this many beats: two seconds. */
@@ -31,7 +37,7 @@ export const CREATURES = ['fish', 'dolphin', 'manatee']
 const PLACE = 200
 const TURN = 32767
 const SCALE = 4096
-const HEADER = 2 + 12 + 8 + 12
+const HEADER = 3 + 12 + 8 + 12
 const CREATURE = 20
 const SPECK = 10
 const KELP = 13
@@ -46,7 +52,8 @@ const clampU8 = (v) => Math.max(0, Math.min(255, Math.round(v)))
 const finite = (v) => (Number.isFinite(v) ? v : 0)
 
 /**
- * A beat as numbers: `{ cut, cam: {x,y,z,qx,qy,qz,qw}, fish: [...], dolphin, manatee, food, seed, plant }`. A creature is
+ * A beat as numbers: `{ cut, over, fade, cam: {x,y,z,qx,qy,qz,qw}, fish: [...], dolphin, manatee, food, seed, plant }`.
+ * `over` is true once the episode's last fish has died, `fade` the camera's fade to black, 0 to 1. A creature is
  * `{ id, x, y, z, qx, qy, qz, qw, s, dead, thrust }`, a speck `{ id, x, y, z, s }`, a kelp `{ id, x, y, z, yaw, full, s }`.
  * What `encodeBeat` writes, `decodeBeat` reads back as the values the bytes can hold.
  */
@@ -57,7 +64,8 @@ export function encodeBeat(beat) {
   const v = new DataView(bytes.buffer)
   let o = 0
   v.setUint8(o++, WIRE)
-  v.setUint8(o++, beat.cut ? 1 : 0)
+  v.setUint8(o++, (beat.cut ? 1 : 0) | (beat.over ? 2 : 0))
+  v.setUint8(o++, clampU8(Math.max(0, Math.min(1, finite(beat.fade ?? 0))) * 255))
   const c = beat.cam
   for (const n of [c.x, c.y, c.z]) {
     v.setFloat32(o, finite(n), true)
@@ -115,7 +123,10 @@ export function decodeBeat(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let o = 0
   if (v.getUint8(o++) !== WIRE) return null
-  const cut = (v.getUint8(o++) & 1) === 1
+  const flags = v.getUint8(o++)
+  const cut = (flags & 1) === 1
+  const over = (flags & 2) === 2
+  const fade = v.getUint8(o++) / 255
   const cam = { x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 }
   cam.x = v.getFloat32(o, true)
   cam.y = v.getFloat32(o + 4, true)
@@ -137,7 +148,7 @@ export function decodeBeat(bytes) {
     size += SIZE[k] * n
   }
   if (size !== bytes.length) return null
-  const beat = { cut, cam }
+  const beat = { cut, over, fade, cam }
   const place = () => {
     const r = {
       id: v.getUint16(o, true),

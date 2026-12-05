@@ -2,24 +2,38 @@ import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { getTerrainHeight } from '../utils/Terrain.js';
 import { getMacroWaveHeight } from '../utils/WaveUtils.js';
-import { randomRange } from '../utils/MathUtils.js';
 import { VirtualJoystick } from './VirtualJoystick.js';
-import { DocumentaryDirector } from '../camera/DocumentaryDirector.js';
 import { EcosystemScout } from '../camera/EcosystemScout.js';
-import { Cinematographer } from '../camera/Cinematographer.js';
+import { DirectedCamera } from '../camera/director/rig.ts';
 
 const _v = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _lookAt = new THREE.Vector3();
-// Scratch vectors for screensaver camera math — avoids per-frame .clone() allocations
-const _prevPos = new THREE.Vector3();
-const _prevLookAt = new THREE.Vector3();
-const _posDelta = new THREE.Vector3();
-const _lookDelta = new THREE.Vector3();
-const _newLookDir = new THREE.Vector3();
-const _clampedDir = new THREE.Vector3();
-const _scratchDir = new THREE.Vector3();
+
+/** The scout's report as the kit's director reads it. Two shots have kit names of their own. */
+const SHOT_NAMES = { SNELLS_WINDOW: 'LOOK_UP', KELP_EDGE: 'EDGE_LOOK_IN' };
+const _moment = { moment: false, excitement: 'LOW', priority: 0, shot: null, subject: null };
+function momentOf(report, out) {
+  if (!report) return null;
+  out.moment = report.hasMoment === true;
+  out.excitement = report.excitement ?? 'LOW';
+  out.priority = report.priority ?? 0;
+  out.shot = report.suggestedShot ? (SHOT_NAMES[report.suggestedShot] ?? report.suggestedShot) : null;
+  out.subject = report.subject ?? null;
+  return out;
+}
+
+/** Where a creature is heading, for the camera to lead it there: the food it chases, or the kelp node it grazes. */
+function goalOf(c) {
+  const t = c.foodTarget;
+  if (!t || t.active === false || t.dead) return null;
+  if (t.getGrazingNodeIndex !== undefined && c._grazingNodeIdx != null) {
+    const p = t.getVerletNodePos(c._grazingNodeIdx);
+    if (p) return p;
+  }
+  return t.mesh?.position ?? t.position ?? null;
+}
 
 /**
  * CameraController — two modes:
@@ -76,28 +90,11 @@ export class CameraController {
 
     // ── Cinematic screensaver state ──
     this.ss = {
-      target: new THREE.Vector3(0, -7, 0),
-      smoothLookAt: new THREE.Vector3(0, -7, 0),
+      target: new THREE.Vector3(0, -7, 0), // NarrativeMode's setTarget; the documentary camera picks its own
 
       // Documentary system modules
-      director: null,        // created when entering screensaver mode
-      scout: null,           // created when creature pools are set
-      cinematographer: null, // created when entering screensaver mode
-
-      // Transition blend state (kept from old system)
-      transitioning: false,
-      transitionTimer: 0,
-      transitionDuration: 2.0,
-      prevPos: new THREE.Vector3(),
-      prevTarget: new THREE.Vector3(),
-
-      // Fade state (kept from old system)
-      fadeState: 'NONE',
-      fadeTimer: 0,
-      fadeOutDuration: 0.4,
-      fadeHoldDuration: 0.15,
-      fadeInDuration: 0.5,
-      fadePendingShot: null, // now stores the pending ShotRequest
+      rig: null,   // the kit's documentary camera (src/camera/director/), made when entering screensaver mode
+      scout: null, // created when creature pools are set
 
       // Current active shot from director
       currentShot: null,
@@ -161,11 +158,8 @@ export class CameraController {
     this._vignetteEnabled = false;
 
     // Camera velocity telemetry
-    this._lastCamPos = new THREE.Vector3();
     this._camVelocity = 0;
     this._camAngularVelocity = 0;
-    this._lastLookDir = new THREE.Vector3();
-    this._skipNextVelocityFrame = false;
 
     // Subtle underwater sway (both modes)
     this.swayEnabled = true;
@@ -228,6 +222,14 @@ export class CameraController {
   /** Provide creature pools so screensaver can find hotspots. */
   setCreaturePools(pools) {
     this._creaturePools = pools;
+    // A new reef: the scout reads the new pools, and the film starts again from the wide shot.
+    this.ss.scout = null;
+    if (this.ss.rig) this.ss.rig.reset();
+  }
+
+  /** A page that draws the house's picture shows the house's fade (src/air/picture.js). */
+  showFade(v) {
+    this._fadeOverlay.style.opacity = v;
   }
 
   /**
@@ -240,23 +242,10 @@ export class CameraController {
       this.mode = 'screensaver';
       // Exit pointer lock
       if (document.pointerLockElement) document.exitPointerLock();
-      // Initialize documentary modules
-      if (!this.ss.director) {
-        this.ss.director = new DocumentaryDirector();
-        this.ss.cinematographer = new Cinematographer();
-        this.ss.director.resetSequence();
-      }
-      if (!this.ss.scout && this._creaturePools) {
-        this.ss.scout = new EcosystemScout(this._creaturePools, { surfaceY: CONFIG.surfaceY });
-      }
-      // Start the first shot from the director's initial state
-      this.ss.currentShot = this.ss.director.currentShot;
-      // Seed smoothLookAt from current camera direction before first shot
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      this.ss.smoothLookAt.copy(this.camera.position).add(fwd);
-      // Seed velocity tracking from current camera state to prevent first-frame spike
-      this._lastCamPos.copy(this.camera.position);
-      this._lastLookDir.copy(fwd.normalize());
+      // The documentary camera starts from the top, eased from where the camera is now.
+      this._ensureRig();
+      this.ss.rig.reset();
+      this.ss.currentShot = this.ss.rig.shot;
       this._camVelocity = 0;
       this._camAngularVelocity = 0;
       // Show letterbox bars (cinematic 2.39:1 crop)
@@ -270,10 +259,10 @@ export class CameraController {
       this.pitch = this._targetPitch = euler.x;
       this.velocity.set(0, 0, 0);
       // Clean up documentary modules
-      this.ss.director = null;
+      this.ss.rig = null;
       this.ss.scout = null;
-      this.ss.cinematographer = null;
       this.ss.currentShot = null;
+      this._fadeOverlay.style.opacity = 0;
       // Hide debug overlay and title-safe circle
       this._debugOverlay.style.display = 'none';
       this._debugScreensaver = false;
@@ -667,268 +656,69 @@ export class CameraController {
   }
 
   // ── Cinematic Screensaver ──────────────────────────────────────
+  // The documentary camera is the kit's director (src/camera/director/, copied from ummgames-dev's
+  // runtime/director/ with `umm-dev copy director`): an editor that picks each shot, a camera operator
+  // that frames it, and a rig that fades between shots and keeps to a diver's speed. This game gives it
+  // its stage (how to read a creature, the terrain, the surface) and its scout, which finds the moments
+  // worth cutting to. Change the camera's behaviour in the kit and copy it again.
 
-  _updateScreensaver(dt, elapsed) {
+  /** The rig and the scout, made once there is a camera and creatures to film. */
+  _ensureRig() {
     const ss = this.ss;
-
-    // Initialize modules on first call if needed
-    if (!ss.director) {
-      ss.director = new DocumentaryDirector();
-      ss.cinematographer = new Cinematographer();
-      ss.director.resetSequence();
-    }
+    if (!ss.rig) ss.rig = new DirectedCamera(this.camera, { stage: this._stage() });
     if (!ss.scout && this._creaturePools) {
       ss.scout = new EcosystemScout(this._creaturePools, { surfaceY: CONFIG.surfaceY });
     }
+  }
 
-    // ── Fade-to-black state machine (kept from old system) ──
-    if (ss.fadeState !== 'NONE') {
-      ss.fadeTimer += dt;
+  /** PolyFish as the director sees it. */
+  _stage() {
+    return {
+      view: {
+        alive: (c) => c.active && !c.dead,
+        position: (c) => c.mesh.position,
+        forward: (c, out) => out.copy(c.body.getForwardDirection()),
+        goal: goalOf,
+      },
+      subjects: () => this._getAllCreatures(),
+      groundAt: getTerrainHeight,
+      ceiling: CONFIG.surfaceY,
+    };
+  }
 
-      switch (ss.fadeState) {
-        case 'FADING_OUT': {
-          const t = Math.min(ss.fadeTimer / ss.fadeOutDuration, 1.0);
-          this._fadeOverlay.style.opacity = t;
-          if (t >= 1.0) {
-            // Screen is fully black — set up the new shot and teleport camera
-            ss.fadeState = 'HOLD_BLACK';
-            ss.fadeTimer = 0;
-            if (ss.fadePendingShot) {
-              ss.currentShot = ss.fadePendingShot;
-              // Teleport camera to new shot position immediately
-              const helpers = {
-                getTerrainHeight,
-                getMacroWaveHeight,
-                findNearestCreature: (pos) => this._findNearestCreature(pos),
-                findHotspot: () => this._findHotspot(),
-                getAllCreatures: () => this._getAllCreatures(),
-                surfaceY: CONFIG.surfaceY,
-              };
-              const frame = ss.cinematographer.computeFrame(ss.currentShot, 0, elapsed, helpers);
-              this.camera.position.copy(frame.position);
-              ss.smoothLookAt.copy(frame.lookAt);
-              this.camera.lookAt(frame.lookAt);
-              // Reset velocity tracking after teleport to prevent first-frame spike
-              this._lastCamPos.copy(frame.position);
-              _newLookDir.copy(frame.lookAt).sub(frame.position).normalize();
-              this._lastLookDir.copy(_newLookDir);
-              this._camVelocity = 0;
-              this._camAngularVelocity = 0;
-              ss.fadePendingShot = null;
-            }
-          }
-          return; // freeze scene during fade-out
-        }
+  /** The documentary camera's fade, 0 clear to 1 black: this page's overlay, and the beat's on air. */
+  get fade() {
+    return this.mode === 'screensaver' && this.ss.rig ? this.ss.rig.fade : 0;
+  }
 
-        case 'HOLD_BLACK': {
-          this._fadeOverlay.style.opacity = 1;
-          if (ss.fadeTimer >= ss.fadeHoldDuration) {
-            ss.fadeState = 'FADING_IN';
-            ss.fadeTimer = 0;
-          }
-          return;
-        }
-
-        case 'FADING_IN': {
-          const t = Math.min(ss.fadeTimer / ss.fadeInDuration, 1.0);
-          this._fadeOverlay.style.opacity = 1 - t;
-          // Let the shot run during fade-in so camera moves naturally
-          if (t >= 1.0) {
-            ss.fadeState = 'NONE';
-            this._fadeOverlay.style.opacity = 0;
-          }
-          break; // fall through to normal shot update
-        }
-      }
-    }
-
-    // ── Scout: scan for dramatic moments ──
-    let scoutReport = null;
+  _updateScreensaver(dt, elapsed) {
+    const ss = this.ss;
+    this._ensureRig();
+    let moment = null;
     if (ss.scout) {
       ss.scout.update(dt);
-      scoutReport = ss.scout.currentReport || null;
+      moment = momentOf(ss.scout.currentReport, _moment);
     }
+    ss.rig.update(dt, moment);
+    ss.currentShot = ss.rig.shot;
+    this._fadeOverlay.style.opacity = ss.rig.fade;
+    this._camVelocity = ss.rig.speed;
+    this._camAngularVelocity = ss.rig.turn;
 
-    // ── Director: decide if we need a new shot ──
-    const shotRequest = ss.director.update(dt, scoutReport);
-
-    // Check for scout interrupts
-    if (scoutReport && scoutReport.hasMoment) {
-      const interrupt = ss.director.onScoutAlert(scoutReport);
-      if (interrupt && !shotRequest) {
-        // Scout interrupted — use the interrupt shot
-        this._startNewShot(interrupt);
-        return;
-      }
-    }
-
-    if (shotRequest) {
-      this._startNewShot(shotRequest);
-      return;
-    }
-
-    // ── Cinematographer: compute this frame's camera position ──
-    if (!ss.currentShot) return;
-
-    // Validate non-tracking shots still have something interesting to look at.
-    // For environmental shots (ESTABLISHING_WIDE, FLY_THROUGH, etc.) that don't track
-    // a specific creature, verify there are creatures in the general vicinity.
-    // If the scene is truly empty near the camera, try to reorient toward the cluster.
-
-    const helpers = {
-      getTerrainHeight,
-      getMacroWaveHeight,
-      findNearestCreature: (pos) => this._findNearestCreature(pos),
-      findHotspot: () => this._findHotspot(),
-      getAllCreatures: () => this._getAllCreatures(),
-      surfaceY: CONFIG.surfaceY,
-    };
-
-    const frame = ss.cinematographer.computeFrame(ss.currentShot, dt, elapsed, helpers);
-
-    // ── Title-safe correction: nudge lookAt toward subject if it would project outside the circle ──
-    if (!frame.isNonTracking && ss.currentShot.subject) {
-      const subj = ss.currentShot.subject;
-      if (subj.mesh && !subj.dead && subj.active) {
-        // Project subject using the current camera (already positioned from previous frame).
-        // This is a one-frame-delayed check, but the smoothing makes it invisible.
-        const subjNDC = subj.mesh.position.clone().project(this.camera);
-
-        if (subjNDC.z < 1) { // In front of camera
-          // Title-safe circle: 40% of min viewport dim, converted to NDC
-          const w = window.innerWidth, h = window.innerHeight;
-          const minDim = Math.min(w, h);
-          const safeRX = (minDim * 0.40) / (w * 0.5); // NDC radius on X axis
-          const safeRY = (minDim * 0.40) / (h * 0.5); // NDC radius on Y axis
-          // Elliptical distance
-          const nx = subjNDC.x / safeRX;
-          const ny = subjNDC.y / safeRY;
-          const dist = Math.sqrt(nx * nx + ny * ny);
-
-          if (dist > 1.0) {
-            // Subject is outside the title-safe circle — nudge lookAt toward subject.
-            // Strength ramps with overshoot so small violations correct gently,
-            // large ones correct more aggressively.
-            const overshoot = Math.min(dist - 1.0, 2.0);
-            const correctionStrength = overshoot * 0.3;
-            frame.lookAt.lerp(subj.mesh.position, correctionStrength);
-          }
-        }
-      }
-    }
-
-    // Apply smoothed camera position and look-at
-    // Cap smoothing rates to prevent overshoot (cinematographer provides 0.5-1.8 range)
-    const clampedPosRate = Math.min(frame.smoothingRate, 1.5);
-    const clampedLookRate = Math.min(frame.lookSmoothingRate, 1.2);
-    const posRate = 1 - Math.exp(-clampedPosRate * dt);
-    const lookRate = 1 - Math.exp(-clampedLookRate * dt);
-
-    // Save pre-lerp position for velocity clamping (scratch vectors, no allocation)
-    _prevPos.copy(this.camera.position);
-    _prevLookAt.copy(ss.smoothLookAt);
-
-    this.camera.position.lerp(frame.position, posRate);
-    ss.smoothLookAt.lerp(frame.lookAt, lookRate);
-
-    // ── Camera collision FIRST: push away from creatures before clamping ──
-    // This ensures all velocity/angular clamps operate on post-collision position.
-    this._applyCameraCollision();
-
-    // Hard clamp: max 0.5 units/sec camera movement (comfortable diver swim speed)
-    // This prevents speed spikes and keeps motion naturalistic
-    if (dt > 0) {
-      const maxPosMove = 0.5 * dt;
-      _posDelta.copy(this.camera.position).sub(_prevPos);
-      if (_posDelta.length() > maxPosMove) {
-        _posDelta.setLength(maxPosMove);
-        this.camera.position.copy(_prevPos).add(_posDelta);
-      }
-      // World-space lookAt clamp (prevents teleporting lookAt)
-      const maxLookMove = 1.0 * dt;
-      _lookDelta.copy(ss.smoothLookAt).sub(_prevLookAt);
-      if (_lookDelta.length() > maxLookMove) {
-        _lookDelta.setLength(maxLookMove);
-        ss.smoothLookAt.copy(_prevLookAt).add(_lookDelta);
-      }
-
-      // Final angular velocity clamp: both position AND lookAt changes contribute to
-      // angular velocity. Clamp the resulting look direction change directly.
-      if (this._lastLookDir.lengthSq() > 0) {
-        const maxAngularChange = 30 * dt; // 30°/s max — gentle diver-like pan
-        _newLookDir.copy(ss.smoothLookAt).sub(this.camera.position).normalize();
-        const dot = Math.min(1, Math.max(-1, _newLookDir.dot(this._lastLookDir)));
-        const angularChangeDeg = Math.acos(dot) * 180 / Math.PI;
-        if (angularChangeDeg > maxAngularChange) {
-          // Interpolate look direction back toward previous to stay within angular budget
-          const ratio = maxAngularChange / angularChangeDeg;
-          _clampedDir.copy(this._lastLookDir).lerp(_newLookDir, ratio).normalize();
-          const dist = ss.smoothLookAt.distanceTo(this.camera.position);
-          ss.smoothLookAt.copy(this.camera.position).addScaledVector(_clampedDir, dist);
-        }
-      }
-    }
-
-    // Gimbal lock safety: prevent lookAt direction from being nearly parallel to up vector.
-    // When the camera looks almost straight up or down, THREE.lookAt() can spin wildly.
-    {
-      const lookDir = _scratchDir.copy(ss.smoothLookAt).sub(this.camera.position);
-      const len = lookDir.length();
-      if (len > 0.001) {
-        lookDir.divideScalar(len);
-        // Dot with up vector — if nearly ±1, we're looking straight up/down
-        const upDot = Math.abs(lookDir.y);
-        if (upDot > 0.98) {
-          // Clamp to max 80° from horizontal to prevent gimbal lock
-          const sign = lookDir.y > 0 ? 1 : -1;
-          lookDir.y = sign * 0.98; // ~78° from horizontal
-          lookDir.normalize();
-          ss.smoothLookAt.copy(this.camera.position).addScaledVector(lookDir, len);
-        }
-      }
-    }
-
-    this.camera.lookAt(ss.smoothLookAt);
-
-    // Track camera velocity for debug telemetry
-    // Skip measurement after CUT transitions (camera teleported — don't measure the jump)
-    if (this._skipNextVelocityFrame) {
-      this._skipNextVelocityFrame = false;
-      this._camVelocity = 0;
-      this._camAngularVelocity = 0;
-      this._lastCamPos.copy(this.camera.position);
-      _scratchDir.copy(ss.smoothLookAt).sub(this.camera.position).normalize();
-      this._lastLookDir.copy(_scratchDir);
-    } else {
-      _posDelta.copy(this.camera.position).sub(this._lastCamPos);
-      this._camVelocity = dt > 0 ? _posDelta.length() / dt : 0;
-      _newLookDir.copy(ss.smoothLookAt).sub(this.camera.position).normalize();
-      if (this._lastLookDir.lengthSq() > 0) {
-        const angleDiff = Math.acos(Math.min(1, Math.max(-1, _newLookDir.dot(this._lastLookDir))));
-        this._camAngularVelocity = dt > 0 ? (angleDiff * 180 / Math.PI) / dt : 0;
-      }
-      this._lastCamPos.copy(this.camera.position);
-      this._lastLookDir.copy(_newLookDir);
-    }
-
-    // Console warnings for speed violations (debug only - fires per frame)
     if (this._debugLog) {
+      const phase = ss.rig.director.phase;
       if (this._camVelocity > 1.0) {
-        console.warn(`[Camera] ⚠ FAST: ${this._camVelocity.toFixed(1)} u/s | shot=${ss.currentShot.type} phase=${ss.director?.currentPhase} smoothRate=${frame.smoothingRate.toFixed(2)}`);
+        console.warn(`[Camera] FAST: ${this._camVelocity.toFixed(1)} u/s | shot=${ss.currentShot.type} phase=${phase}`);
       }
       if (this._camAngularVelocity > 35) {
-        console.warn(`[Camera] ⚠ SPIN: ${this._camAngularVelocity.toFixed(1)}°/s | shot=${ss.currentShot.type} phase=${ss.director?.currentPhase} lookRate=${frame.lookSmoothingRate.toFixed(2)}`);
+        console.warn(`[Camera] SPIN: ${this._camAngularVelocity.toFixed(1)} deg/s | shot=${ss.currentShot.type} phase=${phase}`);
       }
     }
 
-    // ── Update debug overlay ──
-    if (this._debugScreensaver && ss.currentShot) {
-      this._updateDebugOverlay(ss, dt);
-    }
+    if (this._debugScreensaver && ss.currentShot) this._updateDebugOverlay(ss, dt);
 
     // ── Redraw grid overlay every frame (for target circle + title-safe) ──
-    const needsGrid = this._gridMode > 0 || this._debugScreensaver;
-    if (needsGrid) {
+    if (this._gridMode > 0 || this._debugScreensaver) {
       this._gridOverlay.style.display = 'block';
       this._drawCineGrid();
     }
@@ -938,165 +728,59 @@ export class CameraController {
    * Update the debug HUD overlay with current telemetry.
    */
   _updateDebugOverlay(ss, dt) {
-    if (!ss.director || !ss.currentShot) return;
+    if (!ss.rig || !ss.currentShot) return;
 
     const shot = ss.currentShot;
-    const debugInfo = ss.director.getDebugInfo ? ss.director.getDebugInfo() : {};
+    const debugInfo = ss.rig.director.debug();
 
     // Track shot history (last 5 shots with durations)
     if (!this._lastShotType || this._lastShotType !== shot.type) {
       if (this._lastShotType && this._lastShotElapsed) {
-        this._shotDurationHistory.unshift({
-          type: this._lastShotType,
-          duration: this._lastShotElapsed,
-        });
-        if (this._shotDurationHistory.length > 5) {
-          this._shotDurationHistory.pop();
-        }
+        this._shotDurationHistory.unshift({ type: this._lastShotType, duration: this._lastShotElapsed });
+        if (this._shotDurationHistory.length > 5) this._shotDurationHistory.pop();
         this._shotHistory.unshift(this._lastShotType);
-        if (this._shotHistory.length > 5) {
-          this._shotHistory.pop();
-        }
+        if (this._shotHistory.length > 5) this._shotHistory.pop();
       }
       this._lastShotType = shot.type;
     }
 
-    // Format shot duration and progress bar
     const shotDuration = shot.duration || 8.0;
-    const shotElapsed = (debugInfo.shotElapsed || 0);
+    const shotElapsed = debugInfo.shotElapsed || 0;
     this._lastShotElapsed = shotElapsed;
     const progress = Math.min(shotElapsed / shotDuration, 1.0);
-    const barLength = 10;
-    const filledBars = Math.floor(progress * barLength);
-    const progressBar = '█'.repeat(filledBars) + '░'.repeat(barLength - filledBars);
+    const filledBars = Math.floor(progress * 10);
+    const progressBar = '█'.repeat(filledBars) + '░'.repeat(10 - filledBars);
 
-    // Subject info
     let subjectInfo = 'none';
     if (shot.subject) {
       const s = shot.subject;
-      const type = s.cfg?.type || s.type || '?';
-      subjectInfo = `${type} #${s.id || '?'}`;
-      // Show food target if available
-      if (s.foodTarget && s.foodTarget.active !== false && !s.foodTarget.dead) {
-        subjectInfo += ' → food';
-      }
+      subjectInfo = `${s.cfg?.type || s.type || '?'} #${s.id || '?'}`;
+      if (goalOf(s)) subjectInfo += ' → food';
     }
-    // Death phase indicator
-    if (shot._deathPhase) {
-      subjectInfo += ` [DEATH: ${shot._deathPhase}]`;
-    }
+    if (shot.death) subjectInfo += ` [DEATH: ${shot.death.phase}]`;
 
-    // Get narrative phase info
-    const phaseNum = (debugInfo.shotsInPhase || 0) + 1;
-    const totalPhases = debugInfo.targetShotsInPhase || 3;
-    const phaseName = debugInfo.phase || 'DEVELOP';
-
-    // Format transition style
-    const transitionStyle = shot.transitionStyle || 'BLEND';
-
-    // Format shot duration history
     const historyLines = this._shotDurationHistory.map(h => {
       const shortType = h.type.replace('ESTABLISHING_', 'EST_').replace('CHASE_', 'CH_')
         .replace('HERO_', 'H_').replace('SIDE_', 'S_').replace('GROUND_', 'GND_')
-        .replace('MACRO_', 'MAC_').replace('SLOW_', 'SL_').replace('FLY_', 'FLY_')
-        .replace('REACTION_', 'RX_').replace('KELP_', 'K_').replace('SNELLS_', 'SN_');
+        .replace('MACRO_', 'MAC_').replace('SLOW_', 'SL_')
+        .replace('REACTION_', 'RX_').replace('EDGE_LOOK_IN', 'EDGE').replace('LOOK_UP', 'UP');
       return `${shortType} ${h.duration.toFixed(1)}s`;
     }).join(' → ');
 
-    // Build the overlay HTML
-    const html = `
+    this._debugOverlay.innerHTML = `
 DOCUMENTARY CAMERA
 ─────────────────────────
-Phase: ${phaseName} (${phaseNum}/${totalPhases})
+Phase: ${debugInfo.phase} (${debugInfo.shotsInPhase + 1}/${debugInfo.targetShotsInPhase})
 Shot:  ${shot.type}
 Time:  ${shotElapsed.toFixed(1)}s / ${shotDuration.toFixed(1)}s  [${progressBar}]
-DOF:   ${shot.dofProfile || 'SHALLOW'}
-Trans: ${transitionStyle}
+DOF:   ${shot.focus}
+Trans: ${shot.transition}
 Subject: ${subjectInfo}
 ─────────────────────────
 Recent: ${historyLines || '(none)'}
 Speed:  ${this._camVelocity.toFixed(1)} u/s | Rot: ${this._camAngularVelocity.toFixed(1)}°/s
 ${this._camVelocity > 1.0 ? '⚠ FAST' : ''} ${this._camAngularVelocity > 35 ? '⚠ SPIN' : ''}
     `.trim();
-
-    this._debugOverlay.innerHTML = html;
-  }
-
-  /**
-   * Start a new shot with appropriate transition style (fade, cut, or blend).
-   */
-  _startNewShot(shotRequest) {
-    const ss = this.ss;
-    const prevType = ss.currentShot?.type;
-
-    // Fill in subject if the shot needs one and doesn't have it.
-    // Search from the creature hotspot (densest cluster) rather than camera
-    // position, which may be far from any life after an environmental shot.
-    if (!shotRequest.subject && this._needsSubject(shotRequest.type)) {
-      const searchCenter = this._findHotspot() || this.camera.position;
-      shotRequest.subject = this._findNearestCreature(searchCenter)
-        || this._pickRandomCreature();
-    }
-    // Validate the subject is still alive
-    if (shotRequest.subject && (shotRequest.subject.dead || !shotRequest.subject.active)) {
-      const searchCenter = this._findHotspot() || this.camera.position;
-      shotRequest.subject = this._findNearestCreature(searchCenter)
-        || this._pickRandomCreature();
-    }
-
-    const transitionStyle = shotRequest.transitionStyle || 'BLEND';
-
-    if (transitionStyle === 'FADE_BLACK') {
-      ss.prevPos.copy(this.camera.position);
-      ss.prevTarget.copy(ss.smoothLookAt);
-      ss.fadePendingShot = shotRequest;
-      ss.fadeState = 'FADING_OUT';
-      ss.fadeTimer = 0;
-      ss.fadeOutDuration = randomRange(0.3, 0.5);
-      ss.fadeHoldDuration = randomRange(0.1, 0.2);
-      ss.fadeInDuration = randomRange(0.4, 0.7);
-    } else if (transitionStyle === 'CUT') {
-      // Hard cut — teleport camera to new shot's first frame position immediately
-      ss.currentShot = shotRequest;
-      // Compute first frame and teleport
-      const helpers = {
-        getTerrainHeight,
-        getMacroWaveHeight,
-        findNearestCreature: (pos) => this._findNearestCreature(pos),
-        findHotspot: () => this._findHotspot(),
-        getAllCreatures: () => this._getAllCreatures(),
-        surfaceY: CONFIG.surfaceY,
-      };
-      const frame = ss.cinematographer.computeFrame(ss.currentShot, 0, 0, helpers);
-      this.camera.position.copy(frame.position);
-      ss.smoothLookAt.copy(frame.lookAt);
-      this.camera.lookAt(frame.lookAt);
-      // Reset velocity tracking so next frame doesn't measure the teleport
-      this._lastCamPos.copy(frame.position);
-      const newDir = frame.lookAt.clone().sub(frame.position).normalize();
-      this._lastLookDir.copy(newDir);
-      this._camVelocity = 0;
-      this._camAngularVelocity = 0;
-      this._skipNextVelocityFrame = true;
-    } else {
-      // Any other transition (including legacy BLEND) → treat as fade-to-black
-      ss.prevPos.copy(this.camera.position);
-      ss.prevTarget.copy(ss.smoothLookAt);
-      ss.fadePendingShot = shotRequest;
-      ss.fadeState = 'FADING_OUT';
-      ss.fadeTimer = 0;
-      ss.fadeOutDuration = randomRange(0.3, 0.5);
-      ss.fadeHoldDuration = randomRange(0.1, 0.2);
-      ss.fadeInDuration = randomRange(0.4, 0.7);
-    }
-  }
-
-  /**
-   * Determine if a shot type requires a creature subject.
-   */
-  _needsSubject(type) {
-    return ['HERO_PORTRAIT', 'CHASE_FOLLOW', 'SIDE_TRACK', 'SLOW_REVEAL',
-            'REACTION_CUT', 'MACRO_DETAIL'].includes(type);
   }
 
   // ── Creature helpers ──────────────────────────────────────────
@@ -1110,72 +794,6 @@ ${this._camVelocity > 1.0 ? '⚠ FAST' : ''} ${this._camAngularVelocity > 35 ? '
       }
     }
     return result;
-  }
-
-  _pickRandomCreature() {
-    const creatures = this._getAllCreatures();
-    if (creatures.length === 0) return null;
-    return creatures[Math.floor(Math.random() * creatures.length)];
-  }
-
-  _findNearestCreature(pos) {
-    const creatures = this._getAllCreatures();
-    if (creatures.length === 0) return null;
-    let best = null;
-    let bestDist = Infinity;
-    for (const c of creatures) {
-      const d = pos.distanceToSquared(c.mesh.position);
-      if (d < bestDist) { bestDist = d; best = c; }
-    }
-    return best;
-  }
-
-  /**
-   * Returns the centroid of the densest creature cluster, or null if no creatures.
-   */
-  _findHotspot() {
-    if (!this._creaturePools || this._creaturePools.length === 0) return null;
-
-    const positions = [];
-    for (const { pool } of this._creaturePools) {
-      for (const c of pool.pool) {
-        if (c.active && !c.dead) {
-          positions.push(c.mesh.position);
-        }
-      }
-    }
-    if (positions.length === 0) return null;
-
-    // Score each creature by how many neighbors it has within a radius
-    const clusterRadius = 10;
-    const r2 = clusterRadius * clusterRadius;
-    let bestScore = -1;
-    let bestIdx = 0;
-
-    for (let i = 0; i < positions.length; i++) {
-      let score = 0;
-      for (let j = 0; j < positions.length; j++) {
-        if (i === j) continue;
-        if (positions[i].distanceToSquared(positions[j]) < r2) score++;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-
-    // Compute centroid of the cluster around the best creature
-    const center = new THREE.Vector3();
-    let count = 0;
-    for (let j = 0; j < positions.length; j++) {
-      if (positions[bestIdx].distanceToSquared(positions[j]) < r2) {
-        center.add(positions[j]);
-        count++;
-      }
-    }
-    center.divideScalar(count);
-
-    return center;
   }
 
   // ── Camera collision ─────────────────────────────────────────
@@ -1360,39 +978,6 @@ ${this._camVelocity > 1.0 ? '⚠ FAST' : ''} ${this._camAngularVelocity > 35 ? '
             ctx.setLineDash([]);
           }
         }
-      }
-    }
-  }
-
-  /**
-   * Push the camera away from any creature whose mesh is too close.
-   * Acts as a soft collision sphere — prevents the camera from clipping
-   * through fish and other creatures during screensaver mode.
-   */
-  _applyCameraCollision() {
-    const camPos = this.camera.position;
-    const collisionRadius = 0.8; // Minimum distance camera keeps from creatures
-    const pushStrength = 1.0;    // How much to push per frame (soft, not instant)
-    const creatures = this._getAllCreatures();
-
-    for (const creature of creatures) {
-      const creaturePos = creature.mesh.position;
-      const dx = camPos.x - creaturePos.x;
-      const dy = camPos.y - creaturePos.y;
-      const dz = camPos.z - creaturePos.z;
-      const distSq = dx * dx + dy * dy + dz * dz;
-      const minDistSq = collisionRadius * collisionRadius;
-
-      if (distSq < minDistSq && distSq > 0.001) {
-        // Camera is inside the collision sphere — push it out
-        const dist = Math.sqrt(distSq);
-        const overlap = collisionRadius - dist;
-        const pushX = (dx / dist) * overlap * pushStrength;
-        const pushY = (dy / dist) * overlap * pushStrength;
-        const pushZ = (dz / dist) * overlap * pushStrength;
-        camPos.x += pushX;
-        camPos.y += pushY;
-        camPos.z += pushZ;
       }
     }
   }

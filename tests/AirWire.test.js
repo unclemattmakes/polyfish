@@ -6,6 +6,8 @@ const fish = (id, x) => ({ id, x, y: -5.5, z: 3.25, qx: 0, qy: 0.6, qz: 0, qw: 0
 function beat() {
   return {
     cut: true,
+    over: false,
+    fade: 0.4,
     cam: { x: 1.2345, y: -6.5, z: 14.75, qx: 0, qy: 0.38268, qz: 0, qw: 0.92388 },
     fish: [fish(1, 0.5), fish(2, -12.125), { ...fish(3, 40), dead: true, thrust: 0 }],
     dolphin: [{ ...fish(9, -22), s: 2.5 }],
@@ -21,6 +23,8 @@ describe('the beat', () => {
     const b = decodeBeat(encodeBeat(beat()));
     expect(b).not.toBeNull();
     expect(b.cut).toBe(true);
+    expect(b.over).toBe(false);
+    expect(b.fade).toBeCloseTo(0.4, 2);
     expect(b.cam.x).toBeCloseTo(1.2345, 5);
     expect(b.cam.qy).toBeCloseTo(0.38268, 4);
     expect(b.fish.map((f) => f.id)).toEqual([1, 2, 3]);
@@ -40,6 +44,18 @@ describe('the beat', () => {
     expect(markOf(decodeBeat(encodeBeat(sent)))).toEqual(markOf(sent));
   });
 
+  it("carries the episode's end and the fade, and marks them", () => {
+    const over = { ...beat(), cut: false, over: true, fade: 1 };
+    const b = decodeBeat(encodeBeat(over));
+    expect(b.cut).toBe(false);
+    expect(b.over).toBe(true);
+    expect(b.fade).toBe(1);
+    expect(markOf(over)).not.toEqual(markOf(beat()));
+    // A fade past either end is held to it.
+    expect(decodeBeat(encodeBeat({ ...beat(), fade: 3 })).fade).toBe(1);
+    expect(decodeBeat(encodeBeat({ ...beat(), fade: -1 })).fade).toBe(0);
+  });
+
   it('misses the mark when a creature moved', () => {
     const other = beat();
     other.fish[0].x += 0.1;
@@ -55,7 +71,7 @@ describe('the beat', () => {
     expect(decodeBeat(wrongWire)).toBeNull();
     // A count past any the sim holds, with bytes to match it, is still refused.
     const big = bytes.slice();
-    new DataView(big.buffer).setUint16(22, MAX_OF_KIND + 1, true);
+    new DataView(big.buffer).setUint16(23, MAX_OF_KIND + 1, true);
     expect(decodeBeat(big)).toBeNull();
     expect(decodeBeat('not bytes')).toBeNull();
   });
@@ -63,7 +79,7 @@ describe('the beat', () => {
   it('refuses a camera that is not a number', () => {
     const b = beat();
     const bytes = encodeBeat(b);
-    new DataView(bytes.buffer).setFloat32(2, Number.NaN, true);
+    new DataView(bytes.buffer).setFloat32(3, Number.NaN, true);
     expect(decodeBeat(bytes)).toBeNull();
   });
 

@@ -116,6 +116,8 @@ export class Replica {
     /** Each creature's swim stroke, run here from its thrust. */
     this.strokes = new Map();
     this._kelpList = [];
+    /** The house camera's fade to black as drawn now, 0 to 1, eased between beats as the camera is. */
+    this.fade = 0;
   }
 
   /** Forget everything drawn: the pools were rebuilt, or another run took the screen. */
@@ -125,6 +127,7 @@ export class Replica {
     this._fromIds = null;
     this.kelp.clear();
     this.strokes.clear();
+    this.fade = 0;
   }
 
   /** The next beat to ease towards. */
@@ -154,6 +157,8 @@ export class Replica {
     _quatB.set(bc.qx, bc.qy, bc.qz, bc.qw).normalize();
     camera.quaternion.copy(_quat.slerp(_quatB, ease));
     camera.updateMatrixWorld();
+    const fa = a.fade ?? 0;
+    this.fade = fa + ((b.fade ?? 0) - fa) * ease;
 
     for (const kind of CREATURES) this._creatures(kind, ease, dt);
     for (const kind of ['food', 'seed']) this._specks(kind, ease, elapsed);

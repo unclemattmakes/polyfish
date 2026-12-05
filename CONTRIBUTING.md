@@ -67,8 +67,7 @@ PolyFish_ThreeJS/
 │   │   ├── CausticShader.js         # Procedural underwater caustic lighting
 │   │   └── WaterSurface.js          # GPU wave animation for ocean surface
 │   ├── camera/
-│   │   ├── DocumentaryDirector.js   # Editorial brain: shot sequencing, phase management
-│   │   ├── Cinematographer.js       # Per-frame camera position/lookAt for 11 shot types
+│   │   ├── director/                # The kit's documentary camera, copied with `umm-dev copy director`
 │   │   ├── EcosystemScout.js        # Event detection: chases, kills, feeding moments
 │   │   └── CinematicDOF.js          # Depth-of-field post-processing (EffectComposer)
 │   ├── input/
@@ -616,13 +615,18 @@ Physics:
 
 #### Screensaver Mode (Documentary Camera System)
 
-**Files**: `/src/camera/DocumentaryDirector.js`, `/src/camera/Cinematographer.js`, `/src/camera/EcosystemScout.js`, `/src/camera/CinematicDOF.js`
+**Files**: `/src/camera/director/` (the kit's), `/src/camera/EcosystemScout.js`, `/src/camera/CinematicDOF.js`
 
-A nature-documentary-style camera system with three specialized modules:
+The editor, the camera operator and the rig that fades between shots live in the shared kit (ummgames-dev
+`runtime/director/`, documented in its `docs/director.md`). This game holds a copy made with
+`npx umm-dev copy director --to src/camera/director/`; change the camera there and copy it again, and
+`npx umm-dev drift` says when the copy differs. `CameraController.js` gives it PolyFish's stage (how to read a
+creature, the terrain, the surface) and maps the scout's report to the kit's `Moment`.
 
-- **Director** — editorial brain managing shot sequencing, narrative phase transitions, and timing
-- **Cinematographer** — computes per-frame camera position/lookAt for each shot type with lead room and composition
-- **Scout** — detects dramatic moments (chases, kills, feeding) and recommends interrupts
+- **Director** (kit `director.ts`): which shot next, for how long, and how to cut to it
+- **Framing** (kit `framing.ts`): where the camera is for each shot, frame by frame
+- **Rig** (kit `rig.ts`): fades through black, speed and turn limits, a subject for each shot
+- **Scout** (this game's `EcosystemScout.js`): finds chases, kills and feeding, and asks for a cut
 
 **11 Shot Types**:
 
@@ -631,12 +635,12 @@ A nature-documentary-style camera system with three specialized modules:
 3. **CHASE_FOLLOW**: Behind predator with heavy lead room, prey visible ahead (9–15s)
 4. **SIDE_TRACK**: Perpendicular to creature at eye level, profile view (15–27s)
 5. **GROUND_HIDE**: Static on seafloor, creatures pass through — classic nature doc hide cam (15–27s)
-6. **SNELLS_WINDOW**: Low angle looking up through water column (24–36s)
+6. **LOOK_UP** (the scout's `SNELLS_WINDOW`): Low angle looking up through water column (24–36s)
 7. **SLOW_REVEAL**: Starts tight on subject, pulls back to reveal scale (30–45s)
 8. **FLY_THROUGH**: Smooth dolly between two points of interest (18–30s)
 9. **REACTION_CUT**: Quick cut to creature reacting — fleeing, eating (6–12s)
 10. **MACRO_DETAIL**: Very tight, shallow DOF, bokeh background (18–30s)
-11. **KELP_EDGE**: Peripheral kelp edge, looking up/inward at ~75° (18–30s)
+11. **EDGE_LOOK_IN** (was `KELP_EDGE`): Peripheral kelp edge, looking up/inward at ~75° (18–30s)
 
 **5 Narrative Phases** (state machine cycling):
 

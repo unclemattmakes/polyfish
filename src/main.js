@@ -1646,6 +1646,8 @@ function startAir() {
 			GS.stageRunning = false;
 			GS.endSequenceActive = false;
 		},
+		fade: () => cameraController.fade,
+		showFade: (v) => cameraController.showFade(v),
 	});
 	// A hidden tab draws no frames, and a page that sends must keep sending, or the relay lets its run go after 15 s.
 	// So when frames stop, a timer runs the loop.

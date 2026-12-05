@@ -194,11 +194,18 @@ nature documentary, watch only. The station frames `index.html?watch=polyfish&ai
   from one that died while another was born in its slot.
 - **Change what a beat carries, or how it is read, and bump `WIRE`** in `wire.js`, so an older page refuses a newer
   run instead of missing its marks. `tests/AirWire.test.js` holds the round trip.
-- **A run ends when the last fish dies.** On air there is no death card, credits or reload
-  (`SimulationSystem`'s `onRestart` hands it to `GS.air`), and the next reef starts 4 s later.
+- **An episode runs from the first kelp seed to the last fish's death** (megafeed D468). It is the show's part:
+  `SimulationSystem`'s `onRestart` hands the last fish to `GS.air.episodeOver()`, which ends the part, and the
+  station rolls its credits over the reef, which carries on with the camera still filming (no death card, no
+  freeze, no reload). The run ends 18.5 s into the credits; with no credits after 45 s (the dev channel), it ends
+  then and the next reef starts 4 s later. Each beat carries the episode's end, so watchers' pages end the part too.
+- **The documentary camera is the kit's** (`src/camera/director/`, from ummgames-dev `runtime/director/` by
+  `npx umm-dev copy director --to src/camera/director/`). Change the camera in the kit and copy it again;
+  `npx umm-dev drift` says when the copy differs. The game keeps its scout (`EcosystemScout.js`), and
+  `CameraController.js` gives the kit its stage. The camera's fade rides in each beat, so watchers fade with it.
 - **The network client** is `src/net/channel-client.ts`, a copy from megafeed: never edit it here. Change it in
   megafeed and run `node tools/copy-client.mjs ../polyfish` there. `umm-dev drift` says when it is stale.
 - **`npx vite --mode botnet`** serves the page as the station frames it on this machine: plain http on :5621,
   opening no browser. megafeed's `pnpm house-check polyfish ../polyfish` and `pnpm network-check --only polyfish`
-  hold it to the network's rules. Dev flags: `?end=<s>` ends a page's own reef after that long, `?key=<s>`
+  hold it to the network's rules. Dev flags: `?end=<s>` ends a page's own episode after that long, as if its last fish had died, `?key=<s>`
   shortens the keyframe gap, `?mute=1`.

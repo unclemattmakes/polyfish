@@ -12,8 +12,12 @@
  *   carry on from, so it starts one of its own, as a state show does.
  * - **`?live=polyfish`** sends a page's own ecosystem as a player's run. The relay takes one only on this machine, which
  *   is how megafeed's house check stands a player in front of the house.
- * - **A run ends** when the last fish dies, as the game's own does. On air there is no death card and no credits roll:
- *   the station has its own. The next ecosystem begins a moment later.
+ * - **An episode** runs from the first kelp seed to the last fish's death (megafeed D468). It is the show's part
+ *   (`endsWithPart` in megafeed's lineup): the last fish ends the part, and the station rolls its credits over the reef,
+ *   which carries on with the documentary camera still filming. The run ends 18.5 s into the credits, just before the
+ *   break. With no credits after 45 s (the dev channel runs its slots full), it ends then, and a live player's after 4 s.
+ *   Every beat says whether the episode is over, so a watcher's page tells its station the part is over when the
+ *   house's does. There is no death card: the station's credits are the end.
  *
  * There is no narration and no vote. Nothing a viewer does reaches the run (megafeed D367): `main.js` turns off every
  * key, click and feeding gesture on a page on air.
@@ -24,7 +28,9 @@ import {
   FeedPace,
   houseSender,
   MarkBook,
+  onStationCredits,
   onStationCut,
+  partSignal,
   playerSender,
   relayAddress,
   reportAir,
@@ -51,6 +57,17 @@ const CUT_WAIT_MS = 1500;
 const HOUSE_WAIT_MS = 6000;
 /** Between one ecosystem's end and the next, on the page that runs them. */
 const BETWEEN_MS = 4000;
+/**
+ * After the episode's last fish, the station's credits come within seconds. With none by this long (the dev channel's
+ * slots run full, and a page off any station has none), the reef's run ends and the next begins.
+ */
+const NO_CREDITS_MS = 45_000;
+/** Into the station's 20 s credits, the run ends: its `end` is in before the break, and nothing new begins under them. */
+const END_IN_CREDITS_MS = 18_500;
+/** A live player's reef ends this long after its last fish: a player's run waits for no credits. */
+const PLAYER_END_MS = 4000;
+/** Credits asked this recently, with no cut since, mean the change is coming: no new reef begins. */
+const CREDITS_HOLD_MS = 60_000;
 /** Beats a page reads in one go while it catches up, so a late joiner's page never hangs. */
 const CATCH_UP_BEATS = 600;
 
@@ -83,7 +100,8 @@ export function airFlags(params) {
 export class PolyAir {
   /**
    * @param {ReturnType<typeof airFlags>} flags
-   * @param {{ GS: object, camera: import('three').Camera, startLocal: () => void, clearForReplica: () => void }} game
+   * @param {{ GS: object, camera: import('three').Camera, startLocal: () => void, clearForReplica: () => void,
+   *   fade: () => number, showFade: (v: number) => void }} game
    */
   constructor(flags, game) {
     this.flags = flags;
@@ -110,6 +128,17 @@ export class PolyAir {
     /** Creatures born on screen this showing, for the credits. */
     this.births = 0;
     this._seen = new Set();
+    /** The most fish at once in the episode on screen, for the credits. */
+    this.mostFish = 0;
+    /** The episode on screen is over: its last fish has died. The reef carries on under the credits. */
+    this.over = false;
+    /** When this page's own run ends, once its episode is over or the credits are up. */
+    this.endAt = null;
+    this.creditsAt = null;
+    /** The camera's darkest fade since the last beat, so a fade's black between two beats still reaches the wire. */
+    this.fadePeak = 0;
+    /** The episode is the show's part: on from a run's start, over at its last fish (megafeed D468). */
+    this.part = partSignal(GAME);
     this.framed = window.parent !== window;
     const on = { game: GAME, build: BUILD, relay: RELAY };
     const house = flags.watch ? houseSender(on, flags.watch, flags.air) : null;
@@ -118,6 +147,7 @@ export class PolyAir {
     onStationCut(() => {
       this.cutAt = performance.now();
     });
+    onStationCredits(() => this.creditsAsked());
     answerCredits(GAME, () => this.credits());
     if (flags.watch && RELAY) this.tuneIn(flags.watch, house?.houseId ?? null);
     this.tell('waiting');
@@ -177,6 +207,8 @@ export class PolyAir {
     if (this.mode === 'local' && this.out?.onAir) this.out.finish('dropped');
     this.game.clearForReplica();
     this.replica.reset();
+    this.game.showFade(0);
+    this.newEpisode();
     this.run = start;
     this.reader = { pace: new FeedPace(BEAT_HZ), book: new MarkBook(), heard: start.at, beats: [] };
     this.tick = start.at;
@@ -203,6 +235,8 @@ export class PolyAir {
   startOwn() {
     this.game.startLocal();
     this.replica.reset();
+    this.newEpisode();
+    this.part.begin();
     this.runs++;
     this.run = { v: WIRE, run: `${this.runs.toString(36)}-${Date.now().toString(36)}`, reef: this.runs, at: 0 };
     this.reader = null;
@@ -214,13 +248,41 @@ export class PolyAir {
     this.setMode('local');
   }
 
-  /** The last fish is gone on this page's own ecosystem. */
-  collapsed() {
-    if (this.mode === 'local') this.finishRun('ended');
+  newEpisode() {
+    this.over = false;
+    this.endAt = null;
+    this.fadePeak = 0;
+    this.mostFish = 0;
+  }
+
+  /**
+   * The last fish is gone on this page's own reef: the episode is over. The part ends, so the station rolls its credits,
+   * and the reef and its camera carry on under them until the run ends (`creditsAsked`, or the waits above).
+   */
+  episodeOver() {
+    if (this.mode !== 'local' || this.over) return;
+    this.over = true;
+    this.part.end();
+    const at = performance.now() + (this.flags.live ? PLAYER_END_MS : NO_CREDITS_MS);
+    this.endAt = this.endAt === null ? at : Math.min(this.endAt, at);
+  }
+
+  /** The station has put up the show's credits: this page's own run ends just before they give way to the break. */
+  creditsAsked() {
+    const now = performance.now();
+    this.creditsAt = now;
+    if (this.mode !== 'local') return;
+    const at = now + END_IN_CREDITS_MS;
+    this.endAt = this.endAt === null ? at : Math.min(this.endAt, at);
   }
 
   finishRun(how) {
     if (this.mode === 'local') this.out?.finish(how === 'ended' ? 'end' : 'dropped');
+    // A watcher's page has no run left on screen to hold the change for, and an ended run's part is over. The house's own
+    // reef, dropped, keeps its part: the reef it starts next is the episode now.
+    if (this.mode === 'replica' || how === 'ended') this.part.end();
+    if (this.mode === 'replica') this.game.showFade(0);
+    this.newEpisode();
     this.reader = null;
     this.run = null;
     this.nextAt = performance.now() + (this.mode === 'local' ? BETWEEN_MS : 0);
@@ -233,10 +295,14 @@ export class PolyAir {
    */
   afterSim(dt) {
     if (this.mode !== 'local') return;
+    this.fadePeak = Math.max(this.fadePeak, this.game.fade());
     this.acc += dt * BEAT_HZ;
     if (this.acc < 1) return;
     this.acc = Math.min(this.acc - 1, 1);
     const beat = captureBeat(this.game.GS, this.game.camera, this.lastCam);
+    beat.over = this.over;
+    beat.fade = this.fadePeak;
+    this.fadePeak = 0;
     this.lastCam = beat.cam;
     this.lastBeat = beat;
     this.count(beat);
@@ -245,11 +311,7 @@ export class PolyAir {
     if (this.tick % this.flags.keyBeats === 0) this.out.key({ ...this.run, at: this.tick - 1, ...(this.house ? { house: true } : {}) });
     const mark = this.tick % MARK_BEATS === 0 ? { tick: this.tick, values: markOf(beat) } : undefined;
     this.out.ticks(1, encodeBeat(beat), mark);
-    if (this.flags.endBeats !== null && this.tick >= this.flags.endBeats) {
-      this.game.GS.endSequenceActive = true;
-      this.game.GS.stageRunning = false;
-      this.collapsed();
-    }
+    if (this.flags.endBeats !== null && this.tick >= this.flags.endBeats) this.episodeOver();
   }
 
   /** A run from the channel, drawn at the feed's pace. Returns false when there is nothing to draw. */
@@ -272,6 +334,7 @@ export class PolyAir {
       }
     }
     this.replica.draw(pace.buffered > 0 ? Math.min(1, this.acc) : 1, dt, elapsed, this.game.camera);
+    this.game.showFade(this.replica.fade);
     if (pace.finished) this.finishRun('ended');
     else if (pace.handedOver) this.finishRun('dropped');
     return true;
@@ -291,11 +354,16 @@ export class PolyAir {
     this.lastBeat = beat;
     this.count(beat);
     this.replica.push(beat);
+    // The house's word on the episode, said to this page's station: its part is on until the beat says it is over.
+    this.over = beat.over;
+    if (beat.over) this.part.end();
+    else this.part.begin();
     if (this.tick % MARK_BEATS === 0) r.book.check(this.tick, markOf(beat));
   }
 
   /** Creatures new to the screen, for the credits. */
   count(beat) {
+    this.mostFish = Math.max(this.mostFish, beat.fish.length);
     for (const k of CREATURES) {
       for (const c of beat[k]) {
         const id = `${k}:${c.id}`;
@@ -311,11 +379,15 @@ export class PolyAir {
   /** Every frame, whatever is on screen: starts this page's own ecosystem when it should. */
   pump() {
     const now = performance.now();
+    if (this.mode === 'local' && this.endAt !== null && now >= this.endAt) this.finishRun('ended');
     if (this.mode !== 'waiting') return;
     const f = this.flags;
     if (!f.air && !f.live) return;
     if (f.live && this.runs > 0) return;
     if (now < this.nextAt || now - this.born < AIR_AFTER_MS) return;
+    // The credits are up and the change is coming: the next reef is the next showing's, not this one's.
+    if (this.creditsAt !== null && now - this.creditsAt < CREDITS_HOLD_MS && (this.cutAt === null || this.cutAt < this.creditsAt))
+      return;
     if (this.house && this.cutAt === null) return;
     const viewer = !this.house && !f.live && this.framed;
     if (viewer && (this.cutAt === null || now - this.cutAt < CUT_WAIT_MS)) return;
@@ -346,7 +418,7 @@ export class PolyAir {
       cast: [],
       awards: [],
       stats: [
-        { label: 'Fish on the reef', value: n('fish') },
+        { label: 'Most fish at once', value: String(this.mostFish) },
         { label: 'Dolphins', value: n('dolphin') },
         { label: 'Manatees', value: n('manatee') },
         { label: 'Kelp', value: n('plant') },
@@ -375,6 +447,8 @@ export class PolyAir {
         house: this.house,
         fromHouse: this.fromHouse,
         waitingForHouse: this.houseWaitFrom !== null,
+        over: this.over,
+        part: this.part.on,
         sim: this.mode === 'local',
         reader: rd && {
           handedOver: rd.pace.handedOver,
