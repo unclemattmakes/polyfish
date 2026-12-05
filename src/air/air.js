@@ -307,11 +307,12 @@ export class PolyAir {
     this.lastBeat = beat;
     this.count(beat);
     this.tick++;
+    // Dev: the episode ends after `?end=`, as if its last fish had died, on air or not. The next beat says so.
+    if (this.flags.endBeats !== null && this.tick >= this.flags.endBeats) this.episodeOver();
     if (!this.out?.onAir) return;
     if (this.tick % this.flags.keyBeats === 0) this.out.key({ ...this.run, at: this.tick - 1, ...(this.house ? { house: true } : {}) });
     const mark = this.tick % MARK_BEATS === 0 ? { tick: this.tick, values: markOf(beat) } : undefined;
     this.out.ticks(1, encodeBeat(beat), mark);
-    if (this.flags.endBeats !== null && this.tick >= this.flags.endBeats) this.episodeOver();
   }
 
   /** A run from the channel, drawn at the feed's pace. Returns false when there is nothing to draw. */
