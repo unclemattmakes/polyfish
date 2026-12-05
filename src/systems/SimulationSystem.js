@@ -435,7 +435,7 @@ export function simulationStep(dt, elapsed) {
     onRestart: async () => {
       console.log('[PolyFish] Fish population reached 0 - ending simulation.');
       // On BOTNET.TV (src/air/air.js) the episode is over: no death card and no reload. The reef carries on, its
-      // documentary camera still filming, while the station rolls its credits over it (megafeed D468).
+      // documentary camera still filming, while the station rolls its credits over it (megafeed D470).
       if (GS.air) {
         GS.stageRunning = false;
         GS.air.episodeOver();

@@ -194,7 +194,7 @@ nature documentary, watch only. The station frames `index.html?watch=polyfish&ai
   from one that died while another was born in its slot.
 - **Change what a beat carries, or how it is read, and bump `WIRE`** in `wire.js`, so an older page refuses a newer
   run instead of missing its marks. `tests/AirWire.test.js` holds the round trip.
-- **An episode runs from the first kelp seed to the last fish's death** (megafeed D468). It is the show's part:
+- **An episode runs from the first kelp seed to the last fish's death** (megafeed D470). It is the show's part:
   `SimulationSystem`'s `onRestart` hands the last fish to `GS.air.episodeOver()`, which ends the part, and the
   station rolls its credits over the reef, which carries on with the camera still filming (no death card, no
   freeze, no reload). The run ends 18.5 s into the credits; with no credits after 45 s (the dev channel), it ends

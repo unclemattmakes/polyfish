@@ -12,7 +12,7 @@
  *   carry on from, so it starts one of its own, as a state show does.
  * - **`?live=polyfish`** sends a page's own ecosystem as a player's run. The relay takes one only on this machine, which
  *   is how megafeed's house check stands a player in front of the house.
- * - **An episode** runs from the first kelp seed to the last fish's death (megafeed D468). It is the show's part
+ * - **An episode** runs from the first kelp seed to the last fish's death (megafeed D470). It is the show's part
  *   (`endsWithPart` in megafeed's lineup): the last fish ends the part, and the station rolls its credits over the reef,
  *   which carries on with the documentary camera still filming. The run ends 18.5 s into the credits, just before the
  *   break. With no credits after 45 s (the dev channel runs its slots full), it ends then, and a live player's after 4 s.
@@ -137,7 +137,7 @@ export class PolyAir {
     this.creditsAt = null;
     /** The camera's darkest fade since the last beat, so a fade's black between two beats still reaches the wire. */
     this.fadePeak = 0;
-    /** The episode is the show's part: on from a run's start, over at its last fish (megafeed D468). */
+    /** The episode is the show's part: on from a run's start, over at its last fish (megafeed D470). */
     this.part = partSignal(GAME);
     this.framed = window.parent !== window;
     const on = { game: GAME, build: BUILD, relay: RELAY };

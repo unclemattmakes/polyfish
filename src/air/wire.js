@@ -21,7 +21,7 @@
  */
 
 /**
- * 2: the episode's end and the documentary camera's fade ride in every beat (megafeed D468). The episode is over once
+ * 2: the episode's end and the documentary camera's fade ride in every beat (megafeed D470). The episode is over once
  * its last fish has died; the reef carries on under the station's credits, and a watcher's page says the part is over
  * when the house's beat does.
  */
